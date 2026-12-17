@@ -14,7 +14,7 @@ jobs:
 
       - name: Unzip LUMEN.zip
         run: |
-          unzip -o LUMEN(1).zip
+          unzip -o LUMENS.zip
           sed -i 's/\\./\\\\./g' settings.gradle.kts
 
       - name: Set up JDK 17
