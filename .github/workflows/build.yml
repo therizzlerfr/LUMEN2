@@ -12,7 +12,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip LUMEN.zip
+      - name: Unzip LUMENS.zip
         run: |
           unzip -o LUMENS.zip
           sed -i 's/\\./\\\\./g' settings.gradle.kts
@@ -34,6 +34,6 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: LUMEN-v2-apk
+          name: LUMEN-v3-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           
