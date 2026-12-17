@@ -12,9 +12,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip LUMEN.zip(1)
+      - name: Unzip LUMEN.zip
         run: |
-          unzip -o LUMEN.zip
+          unzip -o LUMEN(1).zip
           sed -i 's/\\./\\\\./g' settings.gradle.kts
 
       - name: Set up JDK 17
