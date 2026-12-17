@@ -1,4 +1,4 @@
-name: Build LUMEN APK
+name: Build LUMEN v4 APK
 
 on:
   push:
@@ -12,9 +12,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip LUMENS.zip and write settings.gradle.kts
+      - name: Unzip LUMEN-v4.zip
         run: |
-          unzip -o LUMENS.zip
+          if [ -f "LUMEN-v4.zip" ]; then
+            ZIP="LUMEN-v4.zip"
+          else
+            ZIP=$(find . -maxdepth 1 -type f -iname '*lumen*.zip' | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$ZIP" ]; then
+            ZIP=$(find . -maxdepth 1 -type f -iname '*.zip' | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$ZIP" ]; then
+            echo "No .zip file found in repo root. Files present:"
+            ls -la
+            exit 1
+          fi
+          echo "Unzipping: $ZIP"
+          unzip -o "$ZIP"
           cat << 'EOF' > settings.gradle.kts
           pluginManagement {
               repositories {
@@ -40,16 +54,17 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
       - name: Build Debug APK
+        id: build_apk
         run: gradle assembleDebug --stacktrace
 
       - name: Inspect MainActivity.kt around line 474 on failure
-        if: failure()
+        if: failure() && steps.build_apk.outcome == 'failure'
         run: |
           python3 - << 'EOF'
           import os
@@ -63,9 +78,9 @@ jobs:
                   print("   col 55:", repr(lines[473][54:65]))
           EOF
 
-      - name: Upload Debug APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LUMEN-v3-apk
+          name: LUMEN-v4-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           
