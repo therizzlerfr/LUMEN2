@@ -48,6 +48,169 @@ jobs:
           include(":app")
           EOF
 
+      - name: Fix Kotlin syntax issues
+        run: |
+          python3 - << 'PYEOF'
+          import os, re
+
+          VALID_GAP = re.compile(
+              r'^\s*(?:[,;)\]}?:=+\-*/%<>!&|.]|\|\||&&|->|==|!=|===|!==|<=|>=)'
+              r'|^\s+(?:to|as|as\?|is|!is|in|!in|by|else|and|or|xor|shl|shr|ushr|step|downTo|until)\s+'
+          )
+
+          def unclosed_interp_depth(segment):
+              depth = 0
+              j = 0
+              while j < len(segment):
+                  if segment[j] == '$' and j + 1 < len(segment) and segment[j + 1] == '{':
+                      depth += 1
+                      j += 2
+                      continue
+                  if depth > 0:
+                      if segment[j] == '{':
+                          depth += 1
+                      elif segment[j] == '}':
+                          depth -= 1
+                  j += 1
+              return depth
+
+          def fix_line(line):
+              stripped = line.lstrip()
+              if stripped.startswith('//') or stripped.startswith('*'):
+                  return line, False
+
+              m_comment = re.search(r'(?<![:/])//.*$', line)
+              code_end = m_comment.start() if m_comment else len(line)
+              code = line[:code_end]
+              tail = line[code_end:]
+
+              changed = False
+              if ('\u201c' in code or '\u201d' in code) and '"' not in code:
+                  code = code.replace('\u201c', '"').replace('\u201d', '"')
+                  changed = True
+
+              quotes = []
+              i = 0
+              while i < len(code):
+                  ch = code[i]
+                  if ch == '\\' and i + 1 < len(code):
+                      i += 2
+                      continue
+                  if ch == "'" and i + 2 < len(code) and code[i + 1] == '"' and code[i + 2] == "'":
+                      i += 3
+                      continue
+                  if ch == '"':
+                      quotes.append(i)
+                  i += 1
+
+              escape_indices = set()
+              if len(quotes) >= 4 and len(quotes) % 2 == 0:
+                  in_string = False
+                  q_open = None
+                  idx = 0
+                  while idx < len(quotes):
+                      q = quotes[idx]
+                      if not in_string:
+                          in_string = True
+                          q_open = q
+                          idx += 1
+                          continue
+
+                      if unclosed_interp_depth(code[q_open + 1:q]) > 0:
+                          escape_indices.clear()
+                          break
+
+                      if idx == len(quotes) - 1:
+                          in_string = False
+                          idx += 1
+                          continue
+
+                      q_next = quotes[idx + 1]
+                      after_q = code[q + 1:q_next]
+                      if after_q == '':
+                          if idx + 2 < len(quotes):
+                              in_string = False
+                              idx += 1
+                              continue
+                          break
+
+                      if VALID_GAP.match(after_q):
+                          in_string = False
+                          idx += 1
+                      else:
+                          if idx + 2 < len(quotes) and unclosed_interp_depth(after_q) == 0:
+                              escape_indices.add(q)
+                              escape_indices.add(q_next)
+                              idx += 2
+                          else:
+                              escape_indices.clear()
+                              break
+
+              if escape_indices:
+                  chars = list(code)
+                  for qi in sorted(escape_indices, reverse=True):
+                      chars.insert(qi, '\\')
+                  code = ''.join(chars)
+                  changed = True
+
+              return code + tail, changed
+
+          total_fixes = 0
+          for root, _, files in os.walk('app/src'):
+              for fname in sorted(files):
+                  if not fname.endswith('.kt'):
+                      continue
+                  fpath = os.path.join(root, fname)
+                  text = open(fpath, encoding='utf-8', errors='replace').read()
+                  out_lines = []
+                  in_raw = False
+                  in_block = False
+                  file_changed = False
+
+                  for lineno, raw_line in enumerate(text.splitlines(keepends=True), start=1):
+                      nl = '\n' if raw_line.endswith('\n') else ''
+                      body = raw_line[:-1] if nl else raw_line
+                      if body.endswith('\r'):
+                          body = body[:-1]
+                          nl = '\r\n'
+
+                      if in_block:
+                          if '*/' in body:
+                              in_block = False
+                          out_lines.append(raw_line)
+                          continue
+                      if '/*' in body and '*/' not in body and '"' not in body.split('/*')[0]:
+                          in_block = True
+                          out_lines.append(raw_line)
+                          continue
+
+                      triple = body.count('"""')
+                      if in_raw:
+                          if triple % 2 == 1:
+                              in_raw = False
+                          out_lines.append(raw_line)
+                          continue
+                      if triple > 0:
+                          if triple % 2 == 1:
+                              in_raw = True
+                          out_lines.append(raw_line)
+                          continue
+
+                      fixed, changed = fix_line(body)
+                      if changed:
+                          print(f'FIXED {fpath}:{lineno}')
+                          print(f'  BEFORE: {body}')
+                          print(f'  AFTER:  {fixed}')
+                          file_changed = True
+                          total_fixes += 1
+                      out_lines.append(fixed + nl)
+
+                  if file_changed:
+                      open(fpath, 'w', encoding='utf-8').write(''.join(out_lines))
+
+          print(f'Kotlin syntax auto-fix complete ({total_fixes} line(s) updated).')
+          PYEOF
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -60,23 +223,33 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Debug APK
-        id: build_apk
-        run: gradle assembleDebug --stacktrace
-
-      - name: Inspect MainActivity.kt around line 474 on failure
-        if: failure() && steps.build_apk.outcome == 'failure'
         run: |
-          python3 - << 'EOF'
-          import os
-          path = "app/src/main/java/com/lumen/wiz/MainActivity.kt"
-          if os.path.exists(path):
-              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-              for i in range(464, min(485, len(lines))):
-                  mark = ">>" if i == 473 else "  "
-                  print(f"{mark} {i+1}: {lines[i]!r}")
-              if len(lines) >= 474:
-                  print("   col 55:", repr(lines[473][54:65]))
-          EOF
+          LOG_FILE=$(mktemp)
+          if ! gradle assembleDebug --stacktrace 2>&1 | tee "$LOG_FILE"; then
+            python3 - "$LOG_FILE" << 'PYEOF'
+          import os, re, sys
+          log = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+          errs = re.findall(r'^e:\s+file://(/[^:\n]+):(\d+):(\d+)\s+(.+)$', log, flags=re.M)
+          seen = set()
+          for fpath, ln_s, col_s, msg in errs:
+              key = (fpath, ln_s, col_s)
+              if key in seen:
+                  continue
+              seen.add(key)
+              ln, col = int(ln_s), int(col_s)
+              if os.path.exists(fpath):
+                  lines = open(fpath, encoding='utf-8', errors='replace').read().splitlines()
+                  print(f'\n=== ERROR CONTEXT: {fpath}:{ln}:{col} ===')
+                  for i in range(max(0, ln - 5), min(len(lines), ln + 5)):
+                      mark = '>>' if i + 1 == ln else '  '
+                      print(f'{mark} {i+1:4d}: {lines[i]}')
+                      if i + 1 == ln:
+                          print('         ' + ' ' * max(0, col - 1) + '^')
+                  offending = lines[ln - 1].strip() if 0 <= ln - 1 < len(lines) else ''
+                  print(f'::error file={fpath},line={ln},col={col}::{msg} | CODE: {offending}')
+          PYEOF
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
